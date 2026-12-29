@@ -668,7 +668,8 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
           <summary>{editor ? W.CLAIM_MAIL : W.MY_MAIL}</summary>
           {!editor && <p className="fine">{W.MY_MAIL_FINE}</p>}
           {mail}
-          {!editor && fund.mine && more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS_AGAIN)}
+          {editor && fund.mine && <p className="fine">{W.OWN_COPY_USED}</p>}
+          {fund.mine && more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS_AGAIN)}
         </details>
       )}
       {fund && (

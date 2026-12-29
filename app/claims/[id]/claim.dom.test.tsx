@@ -233,6 +233,8 @@ describe("the files", () => {
     ["a Claimant whose own copy holds the typo", { mine: true, mayEdit: false }, ["Fix it in Settings, in your copy of the Makerspace fund's claim mail.", "Fix them in Settings, in your copy of the Makerspace fund's claim mail."]],
     ["an editor of the fund, on the team mail", { mine: false, mayEdit: true }, ["Fix it in Settings, in the Makerspace fund's claim mail.", "Fix them in Settings, in the Makerspace fund's claim mail."]],
     ["a Claimant who isn't an editor, on the team mail", { mine: false, mayEdit: false }, ["Ask an admin to fix the Makerspace fund's claim mail.", "Ask an admin to fix the Makerspace fund's claim mail."]],
+    // an editor's own copy is not edited in Settings (editors edit the team's): the way out is the team's mail again
+    ["an editor whose own copy holds the typo", { mine: true, mayEdit: true }, ["Your claims use your own copy of the Makerspace fund's claim mail. In Settings, under Claim mail, choose Use the team's again.", "Your claims use your own copy of the Makerspace fund's claim mail. In Settings, under Claim mail, choose Use the team's again."]],
   ] as const)("Q14: %s is told where the mail is fixed", async (_, mailFrom, [one, two]) => {
     expect(W.fixMailIn("Makerspace", 1, mailFrom)).toBe(one);
     expect(W.fixMailIn("Makerspace", 2, mailFrom)).toBe(two);

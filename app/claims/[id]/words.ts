@@ -3,7 +3,7 @@
 import { formatRupees, type Money } from "@/src/money/money";
 import { ago, amountPart, type Line, refPart } from "../../_home/words";
 import type { MailFrom } from "@/src/books/funds";
-import { CLAIM_MAIL, YOUR_COPY } from "../../settings/words";
+import { CLAIM_MAIL, USE_TEAMS_AGAIN, YOUR_COPY } from "../../settings/words";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -160,6 +160,8 @@ export const notVariables = (names: readonly string[]) => `${names.length === 1 
 export const fixMailIn = (fund: string, count: number, from: MailFrom) => {
   const mail = `the ${fund} fund's ${CLAIM_MAIL.toLowerCase()}`;
   if (!from.mine && !from.mayEdit) return `Ask an admin to fix ${mail}.`;
+  // an editor edits the team's mail in Settings, never their own copy: the way out is the team's again
+  if (from.mine && from.mayEdit) return `Your claims use your own copy of ${mail}. In Settings, under ${CLAIM_MAIL}, choose ${USE_TEAMS_AGAIN}.`;
   return `Fix ${count === 1 ? "it" : "them"} in Settings, in ${from.mine ? `${YOUR_COPY.toLowerCase()} ` : ""}${mail}.`;
 };
 export const COPY_WHAT = { to: "To", cc: "CC", subject: "the subject", body: "the body" };

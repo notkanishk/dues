@@ -266,6 +266,14 @@ describe("a fund's preview", () => {
     expect(document.querySelector(".pe")!.textContent).toContain("That name is taken.");
   });
 
+  it("an editor who also holds an own copy is told their claims use it, and can use the team's again", async () => {
+    wide(false);
+    await open(editor({ mine: true }));
+    const box = document.querySelector<HTMLDetailsElement>("details.mail")!;
+    expect(box.textContent).toContain(W.OWN_COPY_USED);
+    expect(button(W.USE_TEAMS_AGAIN)).toBeTruthy();
+  });
+
   it("a refusal of a Claim mail field opens the closed Claim mail, so it is seen", async () => {
     wide(false);
     await open(editor());

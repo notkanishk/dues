@@ -84,6 +84,8 @@ export const CLAIM_MAIL = "Claim mail";
 export const YOUR_COPY = "Your copy of";
 export const MY_MAIL = `${YOUR_COPY} the ${CLAIM_MAIL.toLowerCase()}`;
 export const MY_MAIL_FINE = "Only you use your copy.";
+/** An editor who also holds an own copy (made before they could edit): it, not the mail above, goes on their claims. */
+export const OWN_COPY_USED = "Your claims use your own copy, not this mail.";
 export const MAIL = { to: "To", cc: "CC", subject: "Subject", body: "Message", hint: "Hint for What for?" } as const;
 export const MAIL_FINE = "Separate addresses with commas.";
 export const USE_TEAMS_AGAIN = "Use the team's again";
