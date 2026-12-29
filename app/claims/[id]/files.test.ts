@@ -217,7 +217,7 @@ describe("Make the files", () => {
     if (e?.type !== "FundCreated") throw new Error("expected a fund");
     const id = await draft(kim, (await billed(kim, e.fundId, 10_000, "Solder wire")).billId);
     expect(await makeFiles(deps(), kim, id)).toEqual({ ok: false, said: W.REFUSED.fileNames(name, ["whatt"]) });
-    expect(W.REFUSED.fileNames("Makerspace", ["whatt"])).toBe("The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask an admin to fix the fund's file names.");
+    expect(W.REFUSED.fileNames("Makerspace", ["whatt"])).toBe("The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask the person who added the Makerspace fund, or an admin, to fix its file names.");
     const f2 = await fund(kim);
     const id2 = await draft(kim, (await billed(kim, f2, 10_000, "Solder wire")).billId);
     expect(await makeFiles(deps({ genericForm: new Uint8Array([1, 2, 3]) }), kim, id2)).toMatchObject({ ok: false, said: expect.stringContaining("form can't be filled") });

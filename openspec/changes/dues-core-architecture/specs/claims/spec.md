@@ -387,7 +387,7 @@ The system SHALL name each Bill's file that has one in the package from the Fund
 
 #### Scenario: Unknown variable in the file-name pattern
 - **WHEN** the Fund's file-name pattern holds a variable Dues does not fill, such as {whatt}
-- **THEN** "Make the files" is refused and nothing is named: "The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask an admin to fix the fund's file names." The form's words ("can't be filled as it is") are kept for a Word form that can't be filled
+- **THEN** "Make the files" is refused and nothing is named: "The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask the person who added the Makerspace fund, or an admin, to fix its file names." The form's words ("can't be filled as it is") are kept for a Word form that can't be filled
 
 #### Scenario: Names the package keeps
 - **WHEN** a name, edited or generated, ends in .pdf, .jpg, .jpeg, .png, .webp, .heic or .gif, or is the form's own name (as the zip names it) or "mail"

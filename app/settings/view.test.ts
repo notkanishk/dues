@@ -55,3 +55,23 @@ describe("Settings when the claims can't be read", () => {
     expect(v.funds.map((f) => [f.name, f.lastClaim])).toEqual([["Makerspace", "unchecked"]]);
   });
 });
+
+// #131 review: an editor who also holds an own copy is offered the team's again (it is what their claims use).
+describe("an own copy of the mail", () => {
+  const fund = (mayEditTeam: boolean, myVersion: object | null) => ({ id: "f-1", name: "Makerspace", notes: null, sharing: "team", archived: false, hidden: false, advance: null, mayEditTeam, myVersion, teamVersion: { mail: null, whatForHint: null }, effective: { mail: null, claimNamePattern: null }, teamUpdated: false });
+  const mineOf = async (f: object) => {
+    const books = {
+      funds: async () => ({ ok: true, funds: [f] }),
+      purposes: async () => ({ ok: true, purposes: [] }),
+      prompt: async () => ({ ok: true, funds: [], paymentMethods: [], preselectedFundId: null }),
+      claims: async () => ({ ok: true, claims: [] }),
+    } as never;
+    const profile = async () => ({ name: "Dexter", fullName: "Dexter Lab", employeeCode: "", designation: "", timeZone: "Asia/Kolkata", nudgeAt: "09:00" });
+    return (await readSettings({ books, profiles: { profile } as never }, { claimantId: "me", roles: ["claimant"], via: "session" })).funds[0]!.mine;
+  };
+  it("is said for an editor and for anyone else who holds one, never without one", async () => {
+    expect(await mineOf(fund(true, { mail: null }))).toBe(true);
+    expect(await mineOf(fund(false, { mail: null }))).toBe(true);
+    expect(await mineOf(fund(true, null))).toBe(false);
+  });
+});

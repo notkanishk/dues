@@ -31,8 +31,9 @@ export type FundRow = {
   readonly line: string;
   readonly mail: Mail | null;
   readonly hint: string;
-  /** Not an editor: the person has their own copy of the mail, and whether the team changed it since. */
+  /** The person has their own copy of the mail (an editor too: one made before they could edit), offered "Use the team's again". */
   readonly mine: boolean;
+  /** Not an editor: whether the team changed the mail since they made their copy. */
   readonly teamUpdated: boolean;
   /**
    * The person's own newest claim of this fund, any state (name null while unnamed); null: none yet; "unchecked": the
@@ -81,7 +82,7 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
         line: W.fundLine({ team, first, advance: f.advance, hidden: f.hidden }),
         mail: used.mail,
         hint: used.whatForHint ?? "",
-        mine: !f.mayEditTeam && !!f.myVersion,
+        mine: !!f.myVersion,
         teamUpdated: !f.mayEditTeam && f.teamUpdated,
         lastClaim: raw.claims ? (lastClaim.get(f.id) ?? null) : "unchecked",
         namePattern: f.effective.claimNamePattern ?? DEFAULT_CLAIM_NAME,
