@@ -67,11 +67,15 @@ describe("an own copy of the mail", () => {
       claims: async () => ({ ok: true, claims: [] }),
     } as never;
     const profile = async () => ({ name: "Dexter", fullName: "Dexter Lab", employeeCode: "", designation: "", timeZone: "Asia/Kolkata", nudgeAt: "09:00" });
-    return (await readSettings({ books, profiles: { profile } as never }, { claimantId: "me", roles: ["claimant"], via: "session" })).funds[0]!.mine;
+    const row = (await readSettings({ books, profiles: { profile } as never }, { claimantId: "me", roles: ["claimant"], via: "session" })).funds[0]!;
+    return [row.mine, row.ownMail];
   };
   it("is said for an editor and for anyone else who holds one, never without one", async () => {
-    expect(await mineOf(fund(true, { mail: null }))).toBe(true);
-    expect(await mineOf(fund(false, { mail: null }))).toBe(true);
-    expect(await mineOf(fund(true, null))).toBe(false);
+    const mail = { to: ["accounts@example.test"], cc: [], subject: "Claim {claim_name}", body: "Hi" };
+    expect(await mineOf(fund(true, { mail }))).toEqual([true, true]);
+    expect(await mineOf(fund(false, { mail }))).toEqual([true, true]);
+    // a copy holding only a hint: offered the team's again, but its claims still use the team's mail
+    expect(await mineOf(fund(true, { whatForHint: "Which club?" }))).toEqual([true, false]);
+    expect(await mineOf(fund(true, null))).toEqual([false, false]);
   });
 });

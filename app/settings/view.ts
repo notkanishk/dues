@@ -33,6 +33,8 @@ export type FundRow = {
   readonly hint: string;
   /** The person has their own copy of the mail (an editor too: one made before they could edit), offered "Use the team's again". */
   readonly mine: boolean;
+  /** That copy holds a mail, so their claims use it, not the team's (the rule `templatesOf` gives as `mailFrom.mine`). */
+  readonly ownMail: boolean;
   /** Not an editor: whether the team changed the mail since they made their copy. */
   readonly teamUpdated: boolean;
   /**
@@ -83,6 +85,7 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
         mail: used.mail,
         hint: used.whatForHint ?? "",
         mine: !!f.myVersion,
+        ownMail: !!f.myVersion?.mail,
         teamUpdated: !f.mayEditTeam && f.teamUpdated,
         lastClaim: raw.claims ? (lastClaim.get(f.id) ?? null) : "unchecked",
         namePattern: f.effective.claimNamePattern ?? DEFAULT_CLAIM_NAME,
