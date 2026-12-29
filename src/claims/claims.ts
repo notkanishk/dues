@@ -298,6 +298,8 @@ const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lp
 const noExtension = (name: string) => clean(name.replace(/(\.(pdf|jpe?g|png|webp|heic|gif))+$/i, ""));
 /** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, no known extension, not reserved. */
 export const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
+/** The name a Bill's file gets from a name typed or filled: made safe, the kind word (Invoice, Bill, Payment) if that leaves nothing. */
+export const madeName = (raw: string, kind: ClaimLine["kind"]) => safeName(raw) || (FILE_KIND[kind] ?? "");
 /** Month names as claimName writes them. */
 const MONTH_NAMES = Array.from({ length: 12 }, (_, m) => new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(Date.UTC(2026, m, 1)));
 const MONTH_CLAIM = new RegExp(`^(.*(?:${MONTH_NAMES.join("|")}))[ -]?(\\d+)$`);
@@ -331,9 +333,10 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string, form: st
     const kind = FILE_KIND[line.kind];
     if (kind === null) return null;
     const values = { purpose: line.purpose ?? "", what: line.what, vendor: line.vendor ?? "", person: line.person ?? "", kind };
-    const made = safeName(line.fileName ?? fillName(pattern, { ...values, n: "" }));
+    const raw = line.fileName ?? fillName(pattern, { ...values, n: "" });
+    const made = safeName(raw);
     // An edited name made empty is the kind word, not the pattern: the Claimant chose not to have the pattern's name.
-    return { line, values, name: made || kind, edited: line.fileName !== null && made !== "", numberInPattern: line.fileName === null && made !== "" && pattern.includes("{n}") };
+    return { line, values, name: madeName(raw, line.kind), edited: line.fileName !== null && made !== "", numberInPattern: line.fileName === null && made !== "" && pattern.includes("{n}") };
   });
   const withFile = slots.filter((s) => s !== null);
   const edited = groupBy(
