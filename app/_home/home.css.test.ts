@@ -63,6 +63,13 @@ describe("home.css", () => {
     expect(rule(".home :is(.wr .am, .rt-r > .a)")).toMatch(/line-height: 1\.35/);
   });
 
+  it("owner Q5 (29 Dec): below 1180 px an ask's or confirm's Cancel takes its own full-width line after the answers; a laptop keeps one row", () => {
+    expect(rule(".home .also .acts > .btn:last-child")).toMatch(/flex-basis: 100%;/);
+    const lap = block(css, css.indexOf("@media (min-width: 1180px)"));
+    expect(block(lap, lap.indexOf(".home .also .acts > .btn:last-child {"))).toMatch(/flex-basis: auto;/);
+    expect(css).not.toMatch(/\.brk|> \.end\b/); // the one rule replaces the per-row break and edge pull (#126 fix round 1)
+  });
+
   it("16: reduced motion stops every animation, and each one only animates from its resting style", () => {
     expect(block(css, css.indexOf("@media (prefers-reduced-motion: reduce)"))).toMatch(/animation: none !important/);
     for (const k of css.matchAll(/@keyframes [\w-]+ \{([^{}]*\{[^{}]*\})*\s*\}/g)) expect(k[0]).not.toMatch(/\bto\b|100%/);
