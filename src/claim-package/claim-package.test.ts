@@ -3,19 +3,19 @@
 // every test; invented shops, numbers and amounts; cartoon names.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import PizZip from "pizzip";
 import { describe, expect, it, vi } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db } from "@/src/db/index";
 import { sha256Of } from "@/src/books/funds";
-import { bills, claims, documents } from "@/src/db/schema";
+import { auditLog, bills, claims, documents } from "@/src/db/schema";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
 import type { Paperless } from "@/src/paperless/paperless";
 import type { Page, PageDocument, PageTextSource } from "@/src/reading/page-text";
 import { pdfiumTextLayer, type TextLayer } from "@/src/reading/pdfium-text-layer";
-import { buildClaimPackage, type PackageDeps } from "./claim-package";
+import { buildClaimPackage, type PackageDeps, previewForm } from "./claim-package";
 
 let now = new Date("2026-11-20T10:00:00.000Z");
 const books = createBooks({ db, now: () => now, enqueue: async () => {} });
@@ -494,4 +494,86 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(text(built.formPdf.slice(0, 5))).toBe("%PDF-");
     expect(new PizZip(built.zip).file("November_Reimbursement_Form-1.pdf")!.asUint8Array()).toEqual(built.formPdf);
   }, 60_000);
+});
+
+// The Fund sheet's preview (SPEC fund preview 29 Dec §2, §8.3–8.7): page 1 of the form from the sample or the person's
+// newest Claim of the Fund, reading only; never naming, attaching or auditing anything.
+describe("Fund preview form (previewForm)", () => {
+  const storedForm = async (words: string) => {
+    const zip = new PizZip(GENERIC);
+    zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${words} {fullName} {total}</w:t></w:r></w:p></w:body></w:document>`);
+    const stored = await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }));
+    if (!stored.ok) throw new Error("expected a stored template");
+    return stored.id;
+  };
+
+  it("the sample on a fund with no form file fills the built-in form with Goofy's bills; with a stored file, that file", async () => {
+    const mickey = claimant();
+    const plain = must(await previewForm(deps(), mickey, await fund(mickey), false));
+    expect(plain.claim).toMatchObject({ claimant: "Goofy Goof", claimName: "2026/November1" });
+    expect(plain.form).toMatchObject({ ok: true, builtIn: true });
+    expect(documentXml(converted.at(-1)!)).toContain("Goofy Goof");
+    expect(new PizZip(converted.at(-1)!).file("word/styles.xml")!.asText()).toBe(new PizZip(GENERIC).file("word/styles.xml")!.asText());
+    const own = must(await previewForm(deps(), mickey, await fund(mickey, { formTemplate: await storedForm("Duckburg form") }), false));
+    expect(own.form).toMatchObject({ ok: true, builtIn: false });
+    expect(documentXml(converted.at(-1)!)).toContain("Duckburg form Goofy Goof 3,811.00/-");
+  });
+
+  it("last: the person's newest Claim of that fund, with their own details; none is no_claim; an admin never gets another's", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const [mickey, minnie] = [claimant(), admin()];
+    const fundId = await fund(mickey);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId }));
+    expect(await previewForm(deps(), mickey, fundId, true)).toEqual({ ok: false, reason: "no_claim" });
+    const older = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    must(await buildClaimPackage(deps(), mickey, older));
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId: older, submittedOn: "2026-11-20" }));
+    await draft(mickey, await billed(mickey, fundId, 25_050, "Servo"), await billed(mickey, fundId, 1_000, "Wire"));
+    const last = must(await previewForm(deps(), mickey, fundId, true));
+    expect(last.claim).toMatchObject({ claimant: "Johnny Bravo", claimName: "Draft" });
+    expect(last.claim.lines.map((l) => l.what)).toEqual(["Servo", "Wire"]);
+    expect(documentXml(converted.at(-1)!)).toContain("Johnny Bravo");
+    // the sent one, read the same way as a draft's
+    const sentOnly = claimant();
+    const sentFund = await fund(sentOnly);
+    const sent = await draft(sentOnly, await billed(sentOnly, sentFund, 10_000, "Solder"));
+    const named = must(await buildClaimPackage(deps(), sentOnly, sent));
+    ok(await books.execute(sentOnly, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-20" }));
+    expect(must(await previewForm(deps(), sentOnly, sentFund, true)).claim).toMatchObject({ claimName: named.name, lines: [{ what: "Solder" }] });
+    // the admin's own: none in this fund, though Mickey's are there for an admin to read
+    expect(await previewForm(deps(), minnie, fundId, true)).toEqual({ ok: false, reason: "no_claim" });
+  });
+
+  it("last with a blank employee code: the form refusal names it and the claim still comes back", async () => {
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    const read = must(await previewForm(deps({ profile: async () => ({ ...PROFILE, employeeCode: " " }) }), mickey, fundId, true));
+    expect(read.form).toEqual({ ok: false, code: "missing_profile_field", fields: ["employeeCode"] });
+    expect(read.claim.lines).toHaveLength(1);
+  });
+
+  it("a mail with {claimnt} and a file-name pattern with an unknown variable still make the form", async () => {
+    const mickey = claimant();
+    const fundId = await fund(mickey, { mail: { ...MAIL, body: "Dear {claimnt}" }, fileNamePattern: "{shop} {what}" });
+    await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    expect(must(await previewForm(deps(), mickey, fundId, false)).form).toMatchObject({ ok: true });
+    expect(must(await previewForm(deps(), mickey, fundId, true)).form).toMatchObject({ ok: true });
+  });
+
+  it("converter down is the form's refusal; no preview path runs a command or writes an audit row; another's fund is not found", async () => {
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    const execute = vi.spyOn(books, "execute");
+    const audit = async () => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.actorId, mickey.claimantId)))[0]!.n;
+    const before = await audit();
+    const down = deps({ converter: { convert: async () => ({ ok: false, code: "converter_unavailable" }) } });
+    expect(must(await previewForm(down, mickey, fundId, false)).form).toEqual({ ok: false, code: "converter_unavailable" });
+    expect(must(await previewForm(down, mickey, fundId, true)).form).toEqual({ ok: false, code: "converter_unavailable" });
+    expect(await previewForm(deps(), claimant(), fundId, false)).toEqual({ ok: false, reason: "not_found" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(await audit()).toBe(before);
+    execute.mockRestore();
+  });
 });

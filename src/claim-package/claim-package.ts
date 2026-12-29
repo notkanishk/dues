@@ -5,7 +5,9 @@
 import type { createBooks } from "@/src/books/books";
 import { type Actor, described } from "@/src/books/core";
 import { sha256Of, type TemplateCopy } from "@/src/books/funds";
-import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
+import { DEFAULT_CLAIM_NAME } from "@/src/books/claim-names";
+import { build, type ClaimLine, type ClaimantProfile, type MailClaim, type PackageClaim } from "@/src/claims/claims";
+import { sampleClaim } from "@/src/claims/sample";
 import { type PdfConverter, renderForm } from "@/src/claims/form";
 import { type BillFile, mailEml, mailZip } from "@/src/claims/mail";
 import { fitMail, fits, type Shrinker } from "@/src/claims/sizing";
@@ -13,7 +15,7 @@ import type { Paperless } from "@/src/paperless/paperless";
 import type { TextLayer } from "@/src/reading/pdfium-text-layer";
 
 export type PackageDeps = {
-  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "formTemplateFile" | "purposes">;
+  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "formTemplateFile" | "purposes" | "claims">;
   /** The Claim's Claimant's profile as the form prints it (Claimants' `profile`). */
   readonly profile: (claimantId: string) => Promise<ClaimantProfile>;
   readonly paperless: Pick<Paperless, "getDocument" | "download">;
@@ -60,6 +62,33 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
     if (stored.ok) return built;
     if (stored.reason !== "name_moved" || tries === 3) return stored;
   }
+}
+
+/**
+ * The Fund sheet's preview (SPEC fund preview 29 Dec §2): page 1's PDF of this Fund's form, filled from the fixed sample
+ * or, with `last`, from the person's OWN newest Claim of the Fund (any state; an admin's own too), with their details.
+ * Reads only: never names, attaches, executes or audits. The mail and the file-name pattern are left out of the build, so
+ * neither can stop the form; the claim comes back for the sheet's mail even when the form is refused.
+ */
+export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | "converter" | "genericForm">, actor: Actor, fundId: string, last: boolean) {
+  const form = await deps.books.formTemplateFile(actor, fundId);
+  if (!form.ok) return { ok: false as const, reason: "not_found" as const };
+  let claim: PackageClaim, profile: ClaimantProfile;
+  if (last) {
+    const list = await deps.books.claims(actor);
+    // Oldest first (ids are UUIDv7), so the last of this Fund's own is the newest.
+    const newest = list.ok ? list.claims.findLast((c) => c.claimantId === actor.claimantId && c.fundId === fundId) : undefined;
+    if (!newest) return { ok: false as const, reason: "no_claim" as const };
+    const [read, purposes] = await Promise.all([deps.books.claimForPackage(actor, newest.id), deps.books.purposes(actor)]);
+    if (!read.ok || !purposes.ok) return { ok: false as const, reason: "claim_gone" as const };
+    claim = { claimName: newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))) };
+    profile = await deps.profile(actor.claimantId);
+  } else ({ claim, profile } = sampleClaim(form.templates.claimNamePattern ?? DEFAULT_CLAIM_NAME));
+  const mailClaim: MailClaim = { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines };
+  const pkg = build(claim, { mail: null, fileNamePattern: null }, profile);
+  if (!pkg.ok) return { ok: true as const, claim: mailClaim, form: pkg };
+  const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
+  return { ok: true as const, claim: mailClaim, form: rendered.ok ? { ok: true as const, pdf: rendered.pdf, builtIn: !form.template } : rendered };
 }
 
 /** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
