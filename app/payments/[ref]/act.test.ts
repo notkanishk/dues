@@ -53,6 +53,8 @@ const run = async (actor: Actor, ref: string, command: unknown, key = randomUUID
   return act(actor, ref, command, p.fingerprint, key);
 };
 const said = (r: Awaited<ReturnType<typeof act>>): string[] => (r.ok ? r.lines.map(W.plain) : [JSON.stringify(r)]);
+/** The page's next step for a Solder wire payment whose bill is to come: how results end while it is still needed. */
+const billStep = (rupees: number) => `₹${rupees.toLocaleString("en-IN")}.00 for Solder wire, paid 8 days ago. Add the bill.`;
 /** A shop payment whose bill has its document (an invoice, ready to claim): its id, number and bill. */
 const billed = async (actor: Actor, rupees = 900) => {
   const p = await paid(actor, rupees);
@@ -189,7 +191,7 @@ describe("Edit (CorrectExpense)", () => {
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
     expect(p.lines.map(W.plain)).toEqual(["What you paid: ₹2,770.00 to ₹3,000.00.", "The bill to come changes to ₹3,000.00."]);
     const done = await act(mickey, ref, edit, p.fingerprint, key);
-    expect(done.ok && done.state === "done" && done.lines.map(W.plain)).toEqual(["Payment changed.", "What you paid: ₹2,770.00 to ₹3,000.00.", "The bill to come changed to ₹3,000.00.", "Nothing for you to do."]);
+    expect(done.ok && done.state === "done" && done.lines.map(W.plain)).toEqual(["Payment changed.", "What you paid: ₹2,770.00 to ₹3,000.00.", "The bill to come changed to ₹3,000.00.", billStep(3000)]);
     expect((await read(mickey, ref))?.amount).toEqual(rs(3000));
     const again = await run(mickey, ref, edit, key);
     expect(again).toEqual(done); // the words of what ran, never recomputed ("now waits for ₹0.00 more")
@@ -282,7 +284,7 @@ describe("money 2: what you paid, edited, takes its bill to come along", () => {
         if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
         expect(said(p)).toEqual([`What you paid: ₹2,770.00 to ₹${shown}.00.`, `The bill to come changes to ₹${shown}.00.`]);
         const done = await act(mickey, ref, edit, p.fingerprint, randomUUID());
-        expect(said(done)).toEqual(["Payment changed.", `What you paid: ₹2,770.00 to ₹${shown}.00.`, `The bill to come changed to ₹${shown}.00.`, "Nothing for you to do."]);
+        expect(said(done)).toEqual(["Payment changed.", `What you paid: ₹2,770.00 to ₹${shown}.00.`, `The bill to come changed to ₹${shown}.00.`, billStep(to)]);
         const v = await read(mickey, ref);
         expect(v?.rows[0]).toMatchObject({ title: ["Bill to come"], amount: rs(to) });
         expect(v?.status.title).not.toMatch(/add up/);
@@ -322,7 +324,7 @@ describe("round 3, item 2: only this payment's own bill to come is \"the bill to
     if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
     expect(said(pre)).toEqual(["What you paid: ₹5,000.00 to ₹4,000.00.", "₹2,000.00 claimed with no bill on your next claim changes to ₹1,000.00."]);
     const done = await act(mickey, ref, edit, pre.fingerprint, randomUUID());
-    expect(said(done)).toEqual(["Payment changed.", "What you paid: ₹5,000.00 to ₹4,000.00.", "₹2,000.00 claimed with no bill on your next claim changed to ₹1,000.00.", "Nothing for you to do."]);
+    expect(said(done)).toEqual(["Payment changed.", "What you paid: ₹5,000.00 to ₹4,000.00.", "₹2,000.00 claimed with no bill on your next claim changed to ₹1,000.00.", billStep(3000)]);
   });
 
   it("an Undo whose bill moves back: the order's bill is named by its number and payment, never \"the bill to come\"", () => {
@@ -912,7 +914,7 @@ const twice = async (actor: Actor) => {
   const dup = items.ok ? items.items.find((i) => i.rule === "possible_duplicate") : undefined;
   if (dup?.rule !== "possible_duplicate") throw new Error("expected a possible duplicate");
   const [mine, other] = dup.billId === a.id ? [{ ...first, billId: a.id }, { ...second, billId: b.id }] : [{ ...second, billId: b.id }, { ...first, billId: a.id }];
-  return { mine, other };
+  return { mine, other, rupees };
 };
 /** One invoice two people each hold on a payment of their own, neither said to be a payback: each one's payment and bill. */
 const sharedInvoice = async (one: Actor, two: Actor, rupees = 6000) => {
@@ -1080,7 +1082,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
 
   it("your own pair: offered beside Keep, said first, runs on Go ahead, said in the past, and the question goes", async () => {
     const mickey = await person("Mickey");
-    const { mine, other } = await twice(mickey);
+    const { mine, other, rupees } = await twice(mickey);
     const c = { type: "ResolveDuplicate", billId: mine.billId, otherId: other.billId, as: "different" };
     const ask = await askOf(mickey, mine.ref, mine.billId);
     expect(ask?.answers.map((x) => [x.label, W.plain(x.line)])).toContainEqual(DIFFERENT);
@@ -1089,7 +1091,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
     expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([DIFFERENT[1]]);
     const done = await run(mickey, mine.ref, c);
     expect(done).toMatchObject({ ok: true, state: "done", undo: null });
-    expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Nothing for you to do."]);
+    expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", billStep(rupees)]);
     expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
   }, 15_000); // two page reads and a run: past CI's 5 s default on a loaded runner
 
@@ -1097,7 +1099,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   const across = async (mickey: Actor, minnie: Actor) => {
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
     const theirs = await billOf(minnie, rupees);
-    return { mine: await billOf(mickey, rupees), theirs };
+    return { mine: await billOf(mickey, rupees), theirs, rupees };
   };
   /** A payment of the person's and its bill (a shop's, to come). */
   const billOf = async (actor: Actor, rupees: number) => {
@@ -1114,7 +1116,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
 
   it("28 Dec: a pair with another person's bill offers Different bills; the preview says she is told, the result the same in the past", async () => {
     const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
-    const { mine, theirs } = await across(mickey, minnie);
+    const { mine, theirs, rupees } = await across(mickey, minnie);
     const c = { type: "ResolveDuplicate", billId: mine.billId, otherId: theirs.billId, as: "different" };
     const ask = await askOf(mickey, mine.ref, mine.billId);
     expect(W.plain(ask!.text)).toMatch(/^Minnie has a bill like B-\d+\.$/);
@@ -1123,7 +1125,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
     expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual(["Minnie's warning about this pair goes away too, and Minnie is told.", DIFFERENT[1]]);
     const done = await run(mickey, mine.ref, c);
     expect(done).toMatchObject({ ok: true, state: "done", undo: null });
-    expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", "Nothing for you to do."]);
+    expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", billStep(rupees)]);
     expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
     expect(await askOf(minnie, theirs.ref, theirs.billId)).toBeNull(); // her warning went too
   }, 30_000);
@@ -1181,11 +1183,11 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
 
   it("r2 3, 6: a retried Different (its answer lost) says what it did, Minnie told included, from what ran", async () => {
     const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
-    const { mine, theirs } = await across(mickey, minnie);
+    const { mine, theirs, rupees } = await across(mickey, minnie);
     const key = randomUUID();
     const first = await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId), key);
     const again = await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId), key);
-    expect(said(again)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", "Nothing for you to do."]);
+    expect(said(again)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", billStep(rupees)]);
     expect(again).toEqual(first);
   }, 30_000);
 
@@ -1608,7 +1610,7 @@ describe("payment parts on the page", () => {
     const p = await act(mickey, ref, fix);
     expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual(["What you paid: ₹5,770.00 to ₹5,970.00.", "The bill to come changes to ₹5,970.00."]);
     const r = done(await run(mickey, ref, fix));
-    expect(r.lines.map(W.plain)).toEqual(["Payment changed.", "What you paid: ₹5,770.00 to ₹5,970.00.", "The bill to come changed to ₹5,970.00.", "Nothing for you to do."]);
+    expect(r.lines.map(W.plain)).toEqual(["Payment changed.", "What you paid: ₹5,770.00 to ₹5,970.00.", "The bill to come changed to ₹5,970.00.", billStep(5970)]);
     expect(r.undo).toBeNull();
     const elsewhere = await paid(mickey);
     expect(await act(mickey, elsewhere.ref, fix)).toEqual({ ok: false });

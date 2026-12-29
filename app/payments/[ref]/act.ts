@@ -504,8 +504,10 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines, undo: null, ...(less && (await f.short(command.refundId)) && { short: { refundId: command.refundId, amount: less } }) };
     }
     case "CorrectExpense":
-    case "CorrectPart":
-      return { ok: true, state: "done", lines: [[W.SHEET.changed], ...past, notSaved ?? [HW.NOTHING]], undo: null };
+    case "CorrectPart": {
+      const said = [[W.SHEET.changed], ...past];
+      return { ok: true, state: "done", lines: [...said, notSaved ?? (await then(said))], undo: null };
+    }
     case "AddPart": {
       const added = events.find((x) => x.type === "PartAdded");
       if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
@@ -538,13 +540,15 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       // the one may-I rule (Home's too); the page's own guard does not apply: a Same bill twice may close this payment
       return { ok: true, state: "done", lines: await row(...past), undo: await f.undoKeep(events) };
     }
-    case "ResolveDuplicate":
-      return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...past, [HW.NOTHING]], undo: null };
+    case "ResolveDuplicate": {
+      const said = [[W.ASK.duplicate.differentDone], ...past];
+      return { ok: true, state: "done", lines: [...said, await then(said)], undo: null };
+    }
     // no Undo either way: a merge's moves have no exact reverse here, and "apart" is remembered for good
-    case "AnswerMerge":
-      return command.answer === "separate"
-        ? { ok: true, state: "done", lines: [[W.MERGE.separateSaid], ...past, [HW.NOTHING]], undo: null }
-        : { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
+    case "AnswerMerge": {
+      const said = command.answer === "separate" ? [[W.MERGE.separateSaid], ...past] : past;
+      return { ok: true, state: "done", lines: [...said, await then(said)], undo: null };
+    }
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
       // the Undo gives back the Orderer the mark recorded (the engine reads it)
