@@ -7,7 +7,7 @@ import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
 import { changesBeyond } from "@/app/_home/act";
-import { claimAct, prepareClaim, saveDetails, wordOn } from "./act";
+import { claimAct, prepareClaim, renameFiles, saveDetails, wordOn } from "./act";
 import { ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
 
@@ -641,5 +641,59 @@ describe("r2 item 3: a bill reopened and raised in one step waits for its new am
     const lines = wordOn({ funds: new Map(), name: null, count: 1, total: null, lines: new Map() })([command], [{ events }], refs, "now", null).map(HW.plain);
     expect(lines.join(" ")).not.toContain("₹400.00 again");
     expect(lines).toEqual(changesBeyond(command, events, refs, "now").map(HW.plain));
+  });
+});
+
+// SPEC file names 29 Dec §7: the sheet's one action. Own only, the digest the page read, one clash rule, all or none.
+describe("File names", () => {
+  const rename = (actor: Actor, id: string, names: unknown, digest: string) => renameFiles(books, actor, id, { names, digest });
+  const stored = async (billId: string) => (await db.select({ n: bills.fileName }).from(bills).where(eq(bills.id, billId)))[0]!.n;
+
+  it("the read gives the sheet the claim's name, the pattern and each line; saving says each name and the file numbered because of it", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
+    const id = await draft(mickey, a.billId, b.billId);
+    const v = (await read(mickey, id))!;
+    expect(v.names).toMatchObject({ claimName: "2026/December1", pattern: "{purpose} - {what} {kind}", lines: [{ billId: a.billId, what: "Solder", fileName: null }, { billId: b.billId, what: "Rivets", fileName: null }] });
+    const r = await rename(mickey, id, [{ billId: a.billId, name: "Rivets Invoice" }], v.linesDigest!);
+    expect(r).toEqual({ ok: true, lines: [W.NAMES.named(a.billRef, "Rivets Invoice"), W.NAMES.named(b.billRef, "Rivets Invoice 1")] });
+    expect(await stored(a.billId)).toBe("Rivets Invoice");
+    // made safe: said with what was typed; the usual name again: null stored
+    const v2 = (await read(mickey, id))!;
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Solder: flux" }], v2.linesDigest!)).toEqual({
+      ok: true,
+      lines: [W.NAMES.namedSafe(a.billRef, "Solder flux", "Solder: flux"), W.NAMES.named(b.billRef, "Rivets Invoice")],
+    });
+    const v3 = (await read(mickey, id))!;
+    expect(await rename(mickey, id, [{ billId: a.billId, name: null }], v3.linesDigest!)).toEqual({ ok: true, lines: [W.NAMES.usualAgain(a.billRef, "Solder Invoice")] });
+    expect(await stored(a.billId)).toBeNull();
+  });
+
+  it("a clash saves nothing and names every line; a stale digest saves nothing; a lost answer retried saves once", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
+    const id = await draft(mickey, a.billId, b.billId);
+    const { linesDigest } = (await read(mickey, id))!;
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }, { billId: b.billId, name: "club kit" }], linesDigest!)).toEqual({ ok: false, said: W.NAMES.clash([a.billRef, b.billRef], "Club Kit"), billIds: [a.billId, b.billId] });
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "mail" }], linesDigest!)).toEqual({ ok: false, said: W.NAMES.reserved(a.billRef, "mail"), billIds: [a.billId] });
+    expect(await stored(a.billId)).toBeNull();
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], "0".repeat(64))).toEqual({ ok: false, said: W.NAMES.changed });
+    expect(await stored(a.billId)).toBeNull();
+    const first = await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], linesDigest!);
+    expect(first.ok).toBe(true);
+    // the answer was lost: the same names again with the digest read before them say what was saved, and save nothing more
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], linesDigest!)).toEqual({ ok: true, lines: [W.NAMES.named(a.billRef, "Club Kit")] });
+    expect(await db.select().from(auditLog).where(and(eq(auditLog.entityId, a.billId), eq(auditLog.event, "BillFileNamed")))).toHaveLength(1);
+  });
+
+  it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [a, loose] = [await billed(mickey), await billed(mickey, 5_000, "Glue")];
+    const id = await draft(mickey, a.billId);
+    const { linesDigest } = (await read(mickey, id))!;
+    expect(await rename(minnie, id, [{ billId: a.billId, name: "Club Kit" }], linesDigest!)).toEqual({ ok: false });
+    expect(await rename(mickey, id, [{ billId: loose.billId, name: "Club Kit" }], linesDigest!)).toEqual({ ok: false });
+    for (const bad of [[], [{ billId: a.billId, name: "x".repeat(501) }], [{ billId: a.billId, name: "Kit", extra: 1 }], "Kit"]) expect(await rename(mickey, id, bad, linesDigest!)).toEqual({ ok: false });
+    expect(await stored(a.billId)).toBeNull();
   });
 });

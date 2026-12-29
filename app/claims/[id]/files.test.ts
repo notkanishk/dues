@@ -221,6 +221,27 @@ describe("Make the files", () => {
     expect((await makeFiles(deps(), kim, id)).ok).toBe(true);
   });
 
+  it("file names (SPEC 29 Dec §3, §7): each bill file names its bill, renamed with what was typed when Dues changed it; a clash of names is refused in the new words", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const [a, b, c] = [await billed(kim, f, 10_000, "Solder"), await billed(kim, f, 20_000, "Rivets"), await billed(kim, f, 30_000, "Wire")];
+    const id = await draft(kim, a.billId, b.billId, c.billId);
+    ok(await books.execute(kim, { type: "NameBillFile", billId: a.billId, name: "Solder: flux" }));
+    ok(await books.execute(kim, { type: "NameBillFile", billId: b.billId, name: "Club Kit" }));
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    expect(made.files.map((x) => [x.name, x.billId, x.typed])).toEqual([
+      ["December_Reimbursement_Form-1.pdf", null, null],
+      ["Solder flux.pdf", a.billId, { text: "Solder: flux", changed: true }],
+      ["Club Kit.pdf", b.billId, { text: "Club Kit", changed: false }],
+      ["Wire Invoice.pdf", c.billId, null],
+      ["mail.txt", null, null],
+    ]);
+    ok(await books.execute(kim, { type: "NameBillFile", billId: c.billId, name: "club kit" }));
+    expect(await makeFiles(deps(), kim, id)).toEqual({ ok: false, said: W.REFUSED.clash([b.ref, c.ref]) });
+    expect(W.REFUSED.clash([b.ref, c.ref])).toBe(`Bills ${b.ref} and ${c.ref} have files with the same name. Change one under File names, then make the files.`);
+  });
+
   it("7: each refusal is said in plain words, naming the bill; nothing is named", async () => {
     const kim = await person("Kim");
     const f = await fund(kim);

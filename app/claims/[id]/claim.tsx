@@ -15,9 +15,10 @@ import { MailPlate } from "@/app/_shared/mail-plate";
 import { handOff, takeHandOff, Toast } from "@/app/_shared/toast";
 import { amountText } from "@/app/payments/[ref]/view";
 import { claimTotal, formatRupees, type Money, parseAmount } from "@/src/money/money";
-import { act, details, make } from "./actions";
+import { act, details, make, rename } from "./actions";
 import type { ClaimCommand, ClaimResult } from "./act";
 import type { Made } from "./files";
+import { alsoLines, changesOf, clashWords, filesOf, type Names, outcomeOf, usualName, valuesOf } from "./names";
 import type { ClaimView, Row } from "./view";
 import { LookPlate } from "@/app/everyone/look";
 import * as EW from "@/app/everyone/words";
@@ -61,13 +62,15 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
   const [ask, setAsk] = useState<Ask | null>(null);
   const [error, setError] = useState<{ at: string; text: string; href?: string; link?: string } | null>(null);
   const [made, setMade] = useState<InHand | null>(null);
-  const [stale, setStale] = useState(false);
+  /** Why the files made before are out of date: the bills changed, or a file name did. */
+  const [stale, setStale] = useState<false | "bills" | "names">(false);
   const [making, setMaking] = useState(false);
   const [makeErr, setMakeErr] = useState<string | null>(null);
   const [saved, setSaved] = useState<HW.Line | null>(null);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<HTMLElement | null>(null);
+  /** The one sheet open, and the control that opened it (focus goes back to it). */
+  const [sheet, setSheet] = useState<{ readonly kind: "details" | "names"; readonly opener: HTMLElement | null } | null>(null);
   const [toast, setToast] = useState<{ t: number; lines: readonly HW.Line[] } | null>(null);
   /** The fields of the open block: the day ("Sent on", "Received on") and how much came. */
   const [day, setDay] = useState(view.today);
@@ -158,12 +161,12 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
   }, [ask?.at]);
 
   /** The files made before no longer match the bills: cleared, and step 1 asks to make them again. */
-  const outOfDate = () => {
+  const outOfDate = (why: "bills" | "names" = "bills") => {
     if (!madeRef.current) return false;
     setMade(null);
     setSaved(null);
     setSaveErr(null);
-    setStale(true);
+    setStale(why);
     return true;
   };
   // Read again (a focus, a refresh) with other lines than the made files came from: they are out of date. Only on a new read,
@@ -312,7 +315,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
     if (!r.ok) {
       setMakeErr(r.said);
       say(r.said);
-      if (r.profile) setSheet(document.querySelector<HTMLElement>("[data-make]"));
+      if (r.profile) setSheet({ kind: "details", opener: document.querySelector<HTMLElement>("[data-make]") });
       return;
     }
     const list = asFiles(r);
@@ -435,15 +438,24 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
   const size = made ? W.size(made.files.reduce((s, f) => s + f.size, 0)) : "";
 
   // ---------- step 1 ----------
+  /** File names (SPEC file names §1): in every state of a claim being prepared, before Your details where both show. */
+  const namesButton = view.names && (
+    <button type="button" className="tbtn dt" data-names onClick={(e) => setSheet({ kind: "names", opener: e.currentTarget })}>
+      {W.NAMES.open}
+    </button>
+  );
   const makeButton = (cls: string) => (
     <div className="acts">
       <button type="button" className={`btn ${cls}`} data-make aria-disabled={making || undefined} aria-describedby={makeErr ? "mk-err" : undefined} onClick={makeFiles}>
         {W.MAKE.button}
       </button>
       <Spin on={making} />
-      <button type="button" className="tbtn dt" onClick={(e) => setSheet(e.currentTarget)}>
-        {W.YOUR_DETAILS}
-      </button>
+      <span className="dts two">
+        {namesButton}
+        <button type="button" className="tbtn dt" onClick={(e) => setSheet({ kind: "details", opener: e.currentTarget })}>
+          {W.YOUR_DETAILS}
+        </button>
+      </span>
     </div>
   );
   const fail = makeErr && (
@@ -459,13 +471,14 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
           {W.MAKE.remake}
         </button>
         <Spin on={making} />
+        {namesButton && <span className="dts">{namesButton}</span>}
       </div>
       {fail}
     </Step>
   ) : !draft ? (
     <Step id="s1" lead="done" title={W.MAKE.made} />
   ) : (
-    <Step id="s1" lead="next" title={stale ? W.MAKE.again : named ? W.MAKE.earlier : W.MAKE.title} text={making ? W.MAKE.making : stale ? W.MAKE.stale : named ? W.MAKE.earlierText : W.MAKE.text(view.billFiles)}>
+    <Step id="s1" lead="next" title={stale ? W.MAKE.again : named ? W.MAKE.earlier : W.MAKE.title} text={making ? W.MAKE.making : stale === "names" ? W.MAKE.staleNames : stale ? W.MAKE.stale : named ? W.MAKE.earlierText : W.MAKE.text(view.billFiles)}>
       {view.naming && (
         <div className="pre">
           <div className="lbl">{HW.ALSO}</div>
@@ -654,10 +667,33 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
         {look ? <Foot everyone="first" home /> : <Foot home finished={view.status === "done"} />}
       </div>
 
-      {sheet && (
+      {sheet?.kind === "names" && view.names && (
+        <NamesSheet
+          names={view.names}
+          rows={view.rows}
+          claimId={view.id}
+          digest={view.linesDigest ?? ""}
+          inHand={!!made}
+          opener={sheet.opener}
+          onClose={(lines) => {
+            setSheet(null);
+            if (!lines) return;
+            // the files in hand no longer carry these names; said here, once (the read that follows finds none in hand)
+            const all = [...lines, [outOfDate("names") ? W.NAMES.outOfDate : `${W.NEXT.make}.`]];
+            setToast({ t: Date.now(), lines: all });
+            say(HW.plainAll(all));
+            router.refresh();
+            // made files gone, step 1 drew its File names again: focus goes to the one now shown
+            requestAnimationFrame(() => {
+              if (!sheet.opener?.isConnected) document.querySelector<HTMLElement>("[data-names]")?.focus({ preventScroll: true });
+            });
+          }}
+        />
+      )}
+      {sheet?.kind === "details" && (
         <DetailsSheet
           profile={view.profile}
-          opener={sheet}
+          opener={sheet.opener}
           onClose={(ok) => {
             setSheet(null);
             if (ok) {
@@ -986,10 +1022,20 @@ function Made({ made, total, view }: { made: InHand; total: Money; view: ClaimVi
             <G n="file" />
             <div className="nmf">
               {f.name}
-              {f.was !== null && (
+              {(f.typed || f.was !== null) && (
                 <div className="tg">
-                  <span className="tag">{W.FILES.smaller}</span>
-                  <span className="fine">{W.was(W.size(f.was))}</span>
+                  {f.typed && <span className="tag">{W.NAMES.renamed}</span>}
+                  {f.typed?.changed && (
+                    <span className="fine">
+                      {W.NAMES.typedAs} <span className="m">{f.typed.text}</span>
+                    </span>
+                  )}
+                  {f.was !== null && (
+                    <>
+                      <span className="tag">{W.FILES.smaller}</span>
+                      <span className="fine">{W.was(W.size(f.was))}</span>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1064,6 +1110,152 @@ function DetailsSheet({ profile, opener, onClose }: { profile: ClaimView["profil
           <button type="submit" form="pd-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
             {W.DETAILS.save}
           </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+/**
+ * File names (SPEC file names 29 Dec): each bill file's name in a field, in the bills table's order. The build's one rule
+ * runs as you type: the line under a field says the name the file really gets, and This also happens, in the foot beside
+ * Save, lists any other file numbered because of it and the files in hand going out of date. Save names stores them all or
+ * none; a clash is caught here first, by the same rule, and sends nothing.
+ */
+function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: { names: Names; rows: readonly Row[]; claimId: string; digest: string; inHand: boolean; opener: HTMLElement | null; onClose(lines: readonly HW.Line[] | null): void }) {
+  const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<{ text: string; bad: readonly string[] } | null>(null);
+  const sheet = useSheet(opener, () => onClose(null));
+  const lineOf = new Map(names.lines.map((l) => [l.billId, l]));
+  // the table's order, files only: a no-bill row has no file and no field
+  const fields = rows.filter((r) => r.on && lineOf.has(r.billId) && lineOf.get(r.billId)!.kind !== "no_bill");
+  const ref = (billId: string) => rows.find((r) => r.billId === billId)?.ref ?? "";
+  const stored = filesOf(names);
+  const shown = (billId: string) => {
+    const l = lineOf.get(billId)!;
+    const i = names.lines.indexOf(l);
+    const file = stored.ok ? stored.names[i] : null;
+    return texts.get(billId) ?? l.fileName ?? (file && "name" in file ? file.name : "");
+  };
+  const values = valuesOf(names, texts);
+  const changes = changesOf(names, values);
+  const outcome = outcomeOf(names, changes);
+  const also = alsoLines(outcome, ref, inHand && changes.length > 0);
+  useLayoutEffect(() => document.getElementById(fields[0] ? `fn-${fields[0].billId}` : "fn-cancel")?.focus({ preventScroll: true }), []);
+  const usual = (billId: string) => {
+    setTexts(new Map([...texts, [billId, usualName(names, values, billId)]]));
+    setErr(null);
+    document.getElementById(`fn-${billId}`)?.focus({ preventScroll: true });
+  };
+  const save = async () => {
+    if (busy) return;
+    if (!changes.length) return onClose(null);
+    if (!outcome.ok) {
+      setErr({ text: clashWords(outcome, ref), bad: outcome.lines });
+      document.getElementById(`fn-${fields.find((f) => outcome.lines.includes(f.billId))?.billId}`)?.focus({ preventScroll: true });
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await rename(claimId, changes, digest);
+      setBusy(false);
+      if (r.ok) return onClose(r.lines);
+      setErr({ text: r.said ?? failWords(), bad: r.billIds ?? [] });
+    } catch {
+      setBusy(false);
+      setErr({ text: failWords(), bad: [] });
+    }
+  };
+  /** The fine line under a field: only when it has something to say (SPEC §2). */
+  const says = (billId: string) => {
+    const text = texts.get(billId);
+    if (text !== undefined && !text.trim()) return <Say l={W.NAMES.empty(usualName(names, values, billId))} />;
+    const value = values.get(billId);
+    if (value == null) return null;
+    // an edited name is never numbered, so the name it gets is its own alone, whatever clashes elsewhere
+    const used = filesOf(names, new Map([[billId, value]]));
+    const safe = used.ok ? used.renamed.find((r) => r.billId === billId)?.used : undefined;
+    return (
+      <>
+        {safe !== undefined ? <Say l={W.NAMES.willBe(safe)} /> : W.NAMES.yours}{" "}
+        <button type="button" className="tbtn" onClick={() => usual(billId)}>
+          {W.NAMES.usual}
+        </button>
+      </>
+    );
+  };
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="fn-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form
+        className="sh-body"
+        id="fn-form"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <h2 className="ttl18" id="fn-t">
+          {W.NAMES.title}
+        </h2>
+        <p className="sub">{fields.length ? W.NAMES.sub : W.NAMES.none}</p>
+        {fields.map((r) => {
+          const bad = err?.bad.includes(r.billId) ?? false;
+          return (
+            <div className="fnf" key={r.billId}>
+              <label className="lbl" htmlFor={`fn-${r.billId}`}>
+                <Say l={W.NAMES.label(r.ref, r.whatFor)} />
+              </label>
+              <div className={`fld${bad ? " bad" : ""}`}>
+                <input
+                  id={`fn-${r.billId}`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={shown(r.billId)}
+                  aria-invalid={bad || undefined}
+                  aria-describedby={`fn-${r.billId}-say${bad ? " fn-err" : ""}`}
+                  onChange={(e) => {
+                    setTexts(new Map([...texts, [r.billId, e.target.value]]));
+                    if (err) setErr(null);
+                  }}
+                />
+              </div>
+              <p className="fine fns" id={`fn-${r.billId}-say`}>
+                {says(r.billId)}
+              </p>
+            </div>
+          );
+        })}
+        <div id="fn-err" aria-live="polite">
+          {err && <Err text={err.text} />}
+        </div>
+      </form>
+      <div className="sh-foot">
+        {also.length > 0 && (
+          <div className="pre">
+            <div className="lbl">{HW.ALSO}</div>
+            <ul>
+              {also.map((l, i) => (
+                <li key={i}>
+                  <Say l={l} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="pin">
+          <button type="button" className="btn gh" id="fn-cancel" style={{ flex: 1 }} onClick={() => onClose(null)}>
+            {HW.CANCEL}
+          </button>
+          {fields.length > 0 && (
+            <button type="submit" form="fn-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+              {W.NAMES.save}
+            </button>
+          )}
         </div>
       </div>
     </dialog>
